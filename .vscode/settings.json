@@ -28,5 +28,6 @@
         ".clang-tidy": "yaml",
         ".clangd": "yaml"
     },
-    "C_Cpp.intelliSenseEngine": "disabled"
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "C_Cpp.hover": "disabled"
 }

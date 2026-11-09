@@ -58,14 +58,14 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     /// @param other Container to move from.
     FixedArrayList(FixedArrayList&& other) noexcept(std::is_nothrow_move_constructible<T>::value);
 
-    /// @brief Constructs a fixed_array_list with contents of the range [`first`, `last`).
+    /// @brief Constructs a FixedArrayList with contents of the range [`first`, `last`).
     /// @tparam InputIterator Iterator type for `first` and `last`
     /// @param first Iterator defining the start of the range of elements to copy
     /// @param last  Iterator defining the end of the range of elements to copy
     template <typename InputIterator>
     FixedArrayList(InputIterator first, InputIterator last);
 
-    /// @brief Constructs a fixed_array_list from an initializer list of elements
+    /// @brief Constructs a FixedArrayList from an initializer list of elements
     /// @details Time: O(n) where n is the size of the initializer list
     ///          Space: O(1)
     /// @param init Initializer list to initialize the elements of the container with
@@ -101,15 +101,25 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     // ===== Element Access =====
     // ==========================
 
-    /// @brief Returns a pointer to the underlying element storage. The range [data(), data() + size()) is always valid.
-    /// @details Time:  O(1)
+    /// @brief Returns a pointer to the underlying array serving as element storage.
+    /// @details The pointer is such that range [data(), data() + size()) is always a valid range.
+    ///          If the ArrayList is empty, data() is not dereferenceable.
+    ///          Time:  O(1)
     ///          Space: O(1)
-    ///          If the container is empty, data() may be nullptr and is not dereferenceable.
-    /// @return Pointer to the first element, or nullptr if empty.
+    /// @return Pointer to the underlying element storage. For non-empty containers, the returned pointer compares equal
+    ///         to the address of the first element.
     T* data()
     {
         return reinterpret_cast<T*>(m_data);
     }
+
+    /// @brief Returns a pointer to the underlying array serving as element storage.
+    /// @details The pointer is such that range [data(), data() + size()) is always a valid range.
+    ///          If the array is empty, data() is not dereferenceable.
+    ///          Time:  O(1)
+    ///          Space: O(1)
+    /// @return Pointer to the underlying element storage. For non-empty containers, the returned pointer compares equal
+    ///         to the address of the first element.
     const T* data() const
     {
         return reinterpret_cast<const T*>(m_data);
@@ -196,7 +206,7 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     /// @param value Value to copy-construct into the new element.
     /// @return Iterator to the inserted element.
     /// @exception std::length_error If size() == N.
-    iterator insert(const_iterator pos, const_reference value)
+    iterator insert(const_iterator pos, const T& value)
     {
         return emplace(pos, value);
     }
@@ -213,6 +223,13 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     {
         return emplace(pos, std::move(value));
     }
+
+    iterator insert(const_iterator pos, std::size_t count, const T& value);
+
+    template <class InputIt>
+    iterator insert(const_iterator pos, InputIt first, InputIt last);
+
+    iterator insert(const_iterator pos, std::initializer_list<T> ilist);
 
     /// @brief Constructs an element in-place before `pos`, forwarding `args` to T's constructor.
     /// @details Time:  O(n) — shifts elements after pos to make room
@@ -294,7 +311,7 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     void resizeImpl(size_type count, Args&&... args);
 };
 
-/// region - fixed_array_list Inline Implementation ///
+/// region - FixedArrayList Inline Implementation ///
 
 // m_data is raw storage: elements are placement-new'd into it on demand, so zero-initializing the bytes here
 // would be pure overhead. NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
@@ -347,7 +364,7 @@ inline FixedArrayList<T, N>::FixedArrayList(InputIterator first, InputIterator l
     // Grow capacity to at least the size of the init list if needed
     if (SIZE > N)
     {
-        throw std::length_error("Attempted to construct a fixed_array_list with first and last iterators pointing to a "
+        throw std::length_error("Attempted to construct a FixedArrayList with first and last iterators pointing to a "
                                 "range larger than N");
     }
 
@@ -367,7 +384,7 @@ inline FixedArrayList<T, N>::FixedArrayList(std::initializer_list<T> init)
     // Grow capacity to at least the size of the init list if needed
     if (init.size() > N)
     {
-        throw std::length_error("Attempted to construct a fixed_array_list with initializer_list size() > N");
+        throw std::length_error("Attempted to construct a FixedArrayList with initializer_list size() > N");
     }
 
     // Copy construct the all elements in other
@@ -425,7 +442,7 @@ inline void FixedArrayList<T, N>::emplaceBack(Args&&... args)
 {
     if (m_size == N)
     {
-        throw std::length_error("Attempted to append to a full fixed_array_list");
+        throw std::length_error("Attempted to append to a full FixedArrayList");
     }
     stdx::Allocator<T> alloc; // stateless allocator
     std::allocator_traits<stdx::Allocator<T>>::construct(alloc, data() + m_size, std::forward<Args>(args)...);
@@ -440,12 +457,18 @@ inline void FixedArrayList<T, N>::popBack()
 }
 
 template <typename T, std::size_t N>
+inline typename FixedArrayList<T, N>::iterator FixedArrayList<T, N>::insert(const_iterator pos, std::size_t count,
+                                                                            const T& value)
+{
+}
+
+template <typename T, std::size_t N>
 template <typename... Args>
 inline typename FixedArrayList<T, N>::iterator FixedArrayList<T, N>::emplace(const_iterator pos, Args&&... args)
 {
     if (m_size == N)
     {
-        throw std::length_error("Attempted to insert into a full fixed_array_list");
+        throw std::length_error("Attempted to insert into a full FixedArrayList");
     }
 
     // Stateless allocator: allocator_traits routes construct through placement new, identical to construct().
@@ -463,7 +486,7 @@ inline void FixedArrayList<T, N>::resizeImpl(size_type count, Args&&... args)
 {
     if (count > N)
     {
-        throw std::length_error("Attempted to resize beyond the capacity of fixed_array_list");
+        throw std::length_error("Attempted to resize beyond the capacity of FixedArrayList");
     }
 
     stdx::Allocator<T> alloc;
@@ -491,7 +514,7 @@ inline void FixedArrayList<T, N>::clear()
         popBack();
     }
 }
-/// endregion - fixed_array_list Inline Implementation ///
+/// endregion - FixedArrayList Inline Implementation ///
 
 } // namespace stdx
 

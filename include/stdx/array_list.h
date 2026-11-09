@@ -127,15 +127,25 @@ class ArrayList : public stdx::ContiguousContainer<ArrayList<T, Allocator, Growt
     // ===== Element Access =====
     // ==========================
 
-    /// @brief Returns a pointer to the underlying element storage. The range [data(), data() + size()) is always valid.
-    /// @details Time:  O(1)
+    /// @brief Returns a pointer to the underlying array serving as element storage.
+    /// @details The pointer is such that range [data(), data() + size()) is always a valid range.
+    ///          If the ArrayList is empty, data() is not dereferenceable.
+    ///          Time:  O(1)
     ///          Space: O(1)
-    ///          If the container is empty, data() may be nullptr and is not dereferenceable.
-    /// @return Pointer to the first element, or nullptr if empty.
+    /// @return Pointer to the underlying element storage. For non-empty containers, the returned pointer compares equal
+    ///         to the address of the first element.
     T* data()
     {
         return m_data;
     }
+
+    /// @brief Returns a pointer to the underlying array serving as element storage.
+    /// @details The pointer is such that range [data(), data() + size()) is always a valid range.
+    ///          If the array is empty, data() is not dereferenceable.
+    ///          Time:  O(1)
+    ///          Space: O(1)
+    /// @return Pointer to the underlying element storage. For non-empty containers, the returned pointer compares equal
+    ///         to the address of the first element.
     const T* data() const
     {
         return m_data;
