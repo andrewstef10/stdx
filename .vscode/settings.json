@@ -1,7 +1,20 @@
 {
     "cSpell.words": [
+        "asan",
+        "bugprone",
+        "constexpr",
+        "CRTP",
+        "CTAD",
+        "ctest",
+        "Doxyfile",
+        "MSVC",
+        "NOLINTNEXTLINE",
+        "Pocma",
+        "POCMA",
+        "reimplementation",
         "stdx",
-        "Doxyfile"
+        "Wextra",
+        "Wpedantic"
     ],
     "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd",
     "editor.formatOnSave": true,
@@ -15,5 +28,6 @@
         ".clang-tidy": "yaml",
         ".clangd": "yaml"
     },
-    "C_Cpp.intelliSenseEngine": "disabled"
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "C_Cpp.hover": "disabled"
 }
