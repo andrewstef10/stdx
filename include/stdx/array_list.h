@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <initializer_list>
+#include <type_traits>
 #include <utility>
 
 namespace stdx {
@@ -52,11 +53,24 @@ class ArrayList : public stdx::ContiguousContainer<ArrayList<T, Allocator, Growt
     /// @param other Container to move from.
     ArrayList(ArrayList&& other) noexcept;
 
+    /// @brief Constructs an ArrayList containing `count` default inserted T objects.
+    /// @details Time:  O(n)
+    ///          Space: O(1)
+    /// @param count The size of the ArrayList
+    ArrayList(std::size_t count);
+
+    /// @brief Constructs an ArrayList with `count` copies of `value`.
+    /// @details Time:  O(n)
+    ///          Space: O(1)
+    /// @param count The size of the ArrayList
+    /// @param value The value to initialize elements of the container with
+    ArrayList(std::size_t count, const T& value);
+
     /// @brief Constructs an array_list with contents of the range [`first`, `last`).
     /// @tparam InputIterator Iterator type for `first` and `last`
     /// @param first Iterator defining the start of the range of elements to copy
     /// @param last  Iterator defining the end of the range of elements to copy
-    template <typename InputIterator>
+    template <typename InputIterator, typename = typename std::enable_if<!std::is_integral<InputIterator>::value>::type>
     ArrayList(InputIterator first, InputIterator last);
 
     /// @brief Constructs an array_list from an initializer list of elements
@@ -252,12 +266,49 @@ class ArrayList : public stdx::ContiguousContainer<ArrayList<T, Allocator, Growt
         return emplace(pos, std::move(value));
     }
 
+    /// @brief Inserts `count` copies of `value` before `pos`. Reallocates if size() + count > capacity().
+    /// @details Time:  O(n + count) — shifts elements after pos to make room, then fills the gap; O(n + count) on
+    ///          reallocation, moving each existing element exactly once
+    ///          Space: O(1) amortized — O(n + count) on reallocation
+    ///          Invalidates all iterators and references if reallocation occurs; otherwise invalidates from pos
+    ///          onward. Does nothing and returns an iterator to pos if count == 0.
+    /// @param pos   Iterator before which the elements are inserted. May be end().
+    /// @param count Number of copies of `value` to insert.
+    /// @param value Value to copy-construct into each new element.
+    /// @return Iterator to the first inserted element, or to pos if count == 0.
     iterator insert(const_iterator pos, std::size_t count, const T& value);
 
-    template <class InputIt>
+    /// @brief Inserts copies of the elements in [`first`, `last`) before `pos`. Reallocates if size() + distance(first,
+    /// last) > capacity().
+    /// @details Time:  O(n + m) — shifts elements after pos to make room, then fills the gap; O(n + m) on
+    ///          reallocation, moving each existing element exactly once, where m is the distance between first and
+    ///          last
+    ///          Space: O(1) amortized — O(n + m) on reallocation
+    ///          Invalidates all iterators and references if reallocation occurs; otherwise invalidates from pos
+    ///          onward. Does nothing and returns an iterator to pos if first == last. If first or last is an
+    ///          iterator into *this, the behavior is undefined.
+    /// @tparam InputIt Iterator type.
+    /// @param pos   Iterator before which the elements are inserted. May be end().
+    /// @param first Iterator to the first element to copy.
+    /// @param last  Iterator past the last element to copy.
+    /// @return Iterator to the first inserted element, or to pos if first == last.
+    template <class InputIt, typename = typename std::enable_if<!std::is_integral<InputIt>::value>::type>
     iterator insert(const_iterator pos, InputIt first, InputIt last);
 
-    iterator insert(const_iterator pos, std::initializer_list<T> ilist);
+    /// @brief Inserts copies of the elements of `ilist` before `pos`. Reallocates if size() + ilist.size() >
+    /// capacity().
+    /// @details Time:  O(n + ilist.size()) — shifts elements after pos to make room, then fills the gap; O(n +
+    ///          ilist.size()) on reallocation, moving each existing element exactly once
+    ///          Space: O(1) amortized — O(n + ilist.size()) on reallocation
+    ///          Invalidates all iterators and references if reallocation occurs; otherwise invalidates from pos
+    ///          onward.
+    /// @param pos   Iterator before which the elements are inserted. May be end().
+    /// @param ilist Initializer list of elements to copy.
+    /// @return Iterator to the first inserted element, or to pos if ilist is empty.
+    iterator insert(const_iterator pos, std::initializer_list<T> ilist)
+    {
+        return insert(pos, ilist.begin(), ilist.end());
+    }
 
     /// @brief Constructs an element in-place before `pos`, forwarding `args` to T's constructor.
     /// @details Time:  O(n) — shifts elements after pos to make room
@@ -332,23 +383,31 @@ class ArrayList : public stdx::ContiguousContainer<ArrayList<T, Allocator, Growt
     /// @brief Growth policy for this data structure
     growth_type m_growth;
 
-    /// @brief Constructs a T at `location` from `args`, routed through the allocator. Hook used by the
-    ///        shared insert helpers in contiguous_container. Perfect-forwards, so it copy-, move-, or
-    ///        emplace-constructs with no extra overhead.
+    /// @brief Constructs a T at `location` from `args`.
     /// @param location Raw storage to construct into.
-    /// @param args     Arguments forwarded to T's constructor.
+    /// @param args     Arguments forwarded to T's constructor. Pass nothing for T's default constructor
     template <typename... Args>
     void construct(T* location, Args&&... args)
     {
         std::allocator_traits<Allocator>::construct(m_alloc, location, std::forward<Args>(args)...);
     }
 
-    /// @brief Destroys the T at `location` through the allocator.
+    /// @brief Destroys the T at `location`.
     /// @param location Pointer to the live object to destroy.
     void destroy(T* location)
     {
         std::allocator_traits<Allocator>::destroy(m_alloc, location);
     }
+
+    /// @brief Moves the elements of the current data buffer into `newData`, then reassigns `m_data`.
+    /// @details Time:  O(n) — moves all existing elements into the new buffer
+    ///          Space: O(1)
+    ///          Optionally leaves a `gapWidth` wide gap at `gapIndex` untouched for the caller to fill (for insert
+    ///          functions).
+    /// @param newData Destination buffer. Raw storage for at least m_size + gapWidth elements.
+    /// @param gapIndex   Start of the gap left untouched in `newData`. Default 0 to leave no gap.
+    /// @param gapWidth   Width of the gap.
+    void moveToNewBuffer(T* newData, std::size_t gapIndex = 0, std::size_t gapWidth = 0);
 
     /// @brief Allocates a buffer of `new_capacity` elements, moves all existing elements into it, and releases the old
     /// buffer.
@@ -360,17 +419,59 @@ class ArrayList : public stdx::ContiguousContainer<ArrayList<T, Allocator, Growt
     /// @param newCapacity Target size of the new buffer. Must be >= size().
     void realloc(std::size_t newCapacity);
 
-    /// @brief Reallocating insert: grows the buffer and places a new element at `index` in a single pass.
-    /// @details Time:  O(n) — allocates a new buffer and moves all existing elements exactly once
-    ///          Space: O(n) — allocates a new buffer sized by the growth policy
-    ///          Each existing element is moved exactly once (no separate grow-then-shift). The new element is
-    ///          constructed first, so a throwing element constructor leaves the container unchanged.
-    ///          Invalidates all iterators and references.
-    /// @param index Position at which the new element is constructed (0..m_size).
-    /// @param args  Arguments forwarded to T's constructor for the new element.
-    /// @return Iterator to the newly constructed element.
+    /// @brief Performs copy construct logic filling this container with elements from the provided range.
+    /// @details Time: O(n)
+    ///          Space: TODO
+    ///          Assumes the container is empty as a precondition.
+    /// @tparam InputIt Iterator type
+    /// @param first first iterator defining the source range of elements to copy
+    /// @param last  last iterator defining the source range of elements to copy
+    /// @param size  The size of the range. Need to ensure sufficient capacity.
+    template <class InputIt>
+    void copyConstructRange(InputIt first, InputIt last, std::size_t size);
+
+    /// @brief Performs copy construct logic filling this container with `count` copies of T(args...)
+    /// @details Time: O(n)
+    ///          Space: TODO
+    ///          Assumes the container is empty as a precondition.
+    /// @tparam InputIt Iterator type
+    /// @param count Number of elements to copy (the size of the constructed ArrayList)
+    /// @param args  Arguments to forward to the constructor of T. Pass nothing for T's default constructor.
     template <typename... Args>
-    iterator emplaceRealloc(std::size_t index, Args&&... args);
+    void copyConstructValue(std::size_t count, Args&&... args);
+
+    /// @brief Reallocating insert: grows the buffer and constructs `count` new elements at `index` in a single pass,
+    /// each one forwarding `args` to T's constructor.
+    /// @details Time:  O(n + count) — allocates a new buffer, constructs count elements, and moves all existing
+    /// elements exactly once
+    ///          Space: O(n + count) — allocates a new buffer sized by the growth policy
+    ///          Each existing element is moved exactly once (no separate grow-then-shift). The new elements are
+    ///          constructed first, so a throwing T constructor leaves the container unchanged. `args` is forwarded
+    ///          to T's constructor once per new element, so callers only pass `count > 1` with arguments (e.g. a
+    ///          `const T&`) that are safe to reuse across multiple constructions.
+    ///          Invalidates all iterators and references.
+    /// @param index Position at which the new elements are constructed (0..m_size).
+    /// @param count Number of elements to construct. Must be > 0.
+    /// @param args  Arguments forwarded to T's constructor for each new element.
+    /// @return Iterator to the first newly constructed element.
+    template <typename... Args>
+    iterator emplaceRealloc(std::size_t index, std::size_t count, Args&&... args);
+
+    /// @brief Reallocating insert: grows the buffer and copy-constructs `count` new elements at `index` from the
+    /// range starting at `first`, in a single pass.
+    /// @details Time:  O(n + count) — allocates a new buffer, copy-constructs count elements, and moves all existing
+    /// elements exactly once
+    ///          Space: O(n + count) — allocates a new buffer sized by the growth policy
+    ///          The new elements are constructed first, so a throwing T constructor or InputIt operation leaves the
+    ///          container unchanged.
+    ///          Invalidates all iterators and references.
+    /// @tparam InputIt Iterator type.
+    /// @param index Position at which the new elements are constructed (0..m_size).
+    /// @param count Number of elements to construct. Must be > 0.
+    /// @param first Iterator to the first element to copy; advanced `count` times.
+    /// @return Iterator to the first newly constructed element.
+    template <typename InputIt>
+    iterator insertRangeRealloc(std::size_t index, std::size_t count, InputIt first);
 
     /// @brief Resizes the container to contain count elements.
     /// @details Time:  O(n), where n is the difference between the current size and count; O(n) where n is the current
@@ -408,17 +509,7 @@ inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(const ArrayList<T, Alloc
     , m_alloc(other.m_alloc)
     , m_growth(other.m_growth)
 {
-
-    // Grow capacity to at least the size of other if needed
-    if (m_capacity < other.m_size)
-    {
-        realloc(m_growth(m_capacity, other.m_size));
-    }
-
-    // Copy construct the all elements in other
-    namespace icc = internal::contiguous_container;
-    icc::constructCopy(m_alloc, m_data, other.begin(), other.size());
-    m_size = other.m_size;
+    copyConstructRange(other.begin(), other.end(), other.m_size);
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
@@ -430,14 +521,37 @@ inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(ArrayList<T, Allocator, 
     , m_alloc(std::move(other.m_alloc))
     , m_growth(std::move(other.m_growth))
 {
-
     other.m_size = 0;
     other.m_data = nullptr;
     other.m_capacity = 0;
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
-template <typename InputIterator>
+inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(std::size_t count)
+    : ContiguousContainer<ArrayList, T>()
+    , m_size(0)
+    , m_data(nullptr)
+    , m_capacity(0)
+    , m_alloc()
+    , m_growth()
+{
+    copyConstructValue(count); // Fill the buffer with default T's
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(std::size_t count, const T& value)
+    : ContiguousContainer<ArrayList, T>()
+    , m_size(0)
+    , m_data(nullptr)
+    , m_capacity(0)
+    , m_alloc()
+    , m_growth()
+{
+    copyConstructValue(count, value); // Fill the buffer with count copies of value
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <typename InputIterator, typename>
 inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(InputIterator first, InputIterator last)
     : ContiguousContainer<ArrayList, T>()
     , m_size(0)
@@ -446,19 +560,7 @@ inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(InputIterator first, Inp
     , m_alloc()
     , m_growth()
 {
-
-    const std::size_t SIZE = std::distance(first, last);
-
-    // Grow capacity to at least the size of the init list if needed
-    if (m_capacity < SIZE)
-    {
-        realloc(m_growth(m_capacity, SIZE));
-    }
-
-    // Copy construct the all elements in other
-    namespace icc = internal::contiguous_container;
-    icc::constructCopy(m_alloc, m_data, first, SIZE);
-    m_size = SIZE;
+    copyConstructRange(first, last, std::distance(first, last)); // fill the buffer with copies of [first, last)
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
@@ -470,16 +572,7 @@ inline ArrayList<T, Allocator, GrowthPolicy>::ArrayList(std::initializer_list<T>
     , m_alloc()
     , m_growth()
 {
-    // Grow capacity to at least the size of the init list if needed
-    if (m_capacity < init.size())
-    {
-        realloc(m_growth(m_capacity, init.size()));
-    }
-
-    // Copy construct the all elements in other
-    namespace icc = internal::contiguous_container;
-    icc::constructCopy(m_alloc, m_data, init.begin(), init.size());
-    m_size = init.size();
+    copyConstructRange(init.begin(), init.end(), init.size()); // fill buffer with copies of init list elements
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
@@ -516,7 +609,7 @@ inline ArrayList<T, Allocator, GrowthPolicy>& ArrayList<T, Allocator, GrowthPoli
 
     // Assign elements from other
     namespace icc = internal::contiguous_container;
-    icc::assignCopy(m_alloc, *this, other.begin(), other.m_size);
+    icc::assignCopyFromRange(m_alloc, *this, other.begin(), other.m_size);
 
     m_size = other.m_size;
     return *this;
@@ -576,14 +669,12 @@ inline void ArrayList<T, Allocator, GrowthPolicy>::assign(std::size_t count, con
 {
     if (m_capacity < count)
     {
-        // resize and construct elements in same loop
-
         clear();
         realloc(m_growth(m_capacity, count));
     }
 
     namespace icc = internal::contiguous_container;
-    icc::assignCopy(m_alloc, *this, count, value);
+    icc::assignCopyFromValue(m_alloc, *this, count, value);
 
     m_size = count;
 }
@@ -600,7 +691,7 @@ inline void ArrayList<T, Allocator, GrowthPolicy>::assign(InputIt first, InputIt
     }
 
     namespace icc = internal::contiguous_container;
-    icc::assignCopy(m_alloc, *this, first, COUNT);
+    icc::assignCopyFromRange(m_alloc, *this, first, COUNT);
 
     m_size = COUNT;
 }
@@ -650,7 +741,7 @@ inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<T, All
     const std::size_t INDEX = static_cast<std::size_t>(pos - m_data);
     if (m_size == m_capacity)
     {
-        return emplaceRealloc(INDEX, std::forward<Args>(args)...);
+        return emplaceRealloc(INDEX, 1, std::forward<Args>(args)...);
     }
 
     namespace icc = internal::contiguous_container;
@@ -660,17 +751,50 @@ inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<T, All
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
-template <typename... Args>
-inline void ArrayList<T, Allocator, GrowthPolicy>::resizeImpl(std::size_t count, Args&&... args)
+inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<T, Allocator, GrowthPolicy>::insert(
+    const_iterator pos, std::size_t count, const T& value)
 {
-    if (count > m_capacity)
+    const std::size_t INDEX = static_cast<std::size_t>(pos - m_data);
+    if (count == 0)
     {
-        realloc(m_growth(m_capacity, count));
+        return m_data + INDEX;
+    }
+
+    if (m_size + count > m_capacity)
+    {
+        return emplaceRealloc(INDEX, count, value);
+    }
+
+    // Copy value before shifting in case it aliases an element the shift is about to move.
+    const T VALUE_COPY(value);
+
+    namespace icc = internal::contiguous_container;
+    T* insertedElement = icc::insertFill(m_alloc, *this, INDEX, count, VALUE_COPY);
+    m_size += count;
+    return insertedElement;
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <class InputIt, typename>
+inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<T, Allocator, GrowthPolicy>::insert(
+    const_iterator pos, InputIt first, InputIt last)
+{
+    const std::size_t INDEX = static_cast<std::size_t>(pos - m_data);
+    const std::size_t COUNT = static_cast<std::size_t>(std::distance(first, last));
+    if (COUNT == 0)
+    {
+        return m_data + INDEX;
+    }
+
+    if (m_size + COUNT > m_capacity)
+    {
+        return insertRangeRealloc(INDEX, COUNT, first);
     }
 
     namespace icc = internal::contiguous_container;
-    icc::resize(m_alloc, *this, count, std::forward<Args>(args)...);
-    m_size = count;
+    T* insertedElement = icc::insertRange(m_alloc, *this, INDEX, COUNT, first);
+    m_size += COUNT;
+    return insertedElement;
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
@@ -701,64 +825,6 @@ inline void ArrayList<T, Allocator, GrowthPolicy>::swap(ArrayList<T, Allocator, 
 }
 
 template <typename T, typename Allocator, typename GrowthPolicy>
-inline void ArrayList<T, Allocator, GrowthPolicy>::realloc(std::size_t newCapacity)
-{
-    T* newData = std::allocator_traits<Allocator>::allocate(m_alloc, newCapacity);
-
-    // Copy container contents to new memory (newData)
-    for (size_t i = 0; i < m_size; ++i)
-    {
-        construct(newData + i, std::move_if_noexcept(m_data[i]));
-        destroy(m_data + i);
-    }
-
-    // Deallocate old memory (m_data) and update members
-    std::allocator_traits<Allocator>::deallocate(m_alloc, m_data, m_capacity);
-    m_data = newData;
-    m_capacity = newCapacity;
-}
-
-template <typename T, typename Allocator, typename GrowthPolicy>
-template <typename... Args>
-inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<T, Allocator, GrowthPolicy>::emplaceRealloc(
-    std::size_t index, Args&&... args)
-{
-    const std::size_t NEW_CAPACITY = m_growth(m_capacity, m_size + 1);
-    T* newData = std::allocator_traits<Allocator>::allocate(m_alloc, NEW_CAPACITY);
-
-    // Construct the new element first so a throwing T constructor leaves *this unchanged.
-    try
-    {
-        construct(newData + index, std::forward<Args>(args)...);
-    }
-    catch (...)
-    {
-        std::allocator_traits<Allocator>::deallocate(m_alloc, newData, NEW_CAPACITY);
-        throw;
-    }
-
-    // Move existing elements into the new buffer around the gap; each element is moved exactly once.
-    std::size_t i = 0;
-    for (; i < index; ++i)
-    {
-        construct(newData + i, std::move_if_noexcept(m_data[i]));
-        destroy(m_data + i);
-    }
-    for (; i < m_size; ++i)
-    {
-        construct(newData + i + 1, std::move_if_noexcept(m_data[i]));
-        destroy(m_data + i);
-    }
-
-    // Deallocate old memory and update members
-    std::allocator_traits<Allocator>::deallocate(m_alloc, m_data, m_capacity);
-    m_data = newData;
-    m_capacity = NEW_CAPACITY;
-    ++m_size;
-    return iterator(m_data + index);
-}
-
-template <typename T, typename Allocator, typename GrowthPolicy>
 inline void ArrayList<T, Allocator, GrowthPolicy>::clear()
 {
     while (m_size > 0)
@@ -766,6 +832,194 @@ inline void ArrayList<T, Allocator, GrowthPolicy>::clear()
         popBack();
     }
 }
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+inline void ArrayList<T, Allocator, GrowthPolicy>::moveToNewBuffer(T* newData, std::size_t gapIndex,
+                                                                   std::size_t gapWidth)
+{
+    // if (std::is_nothrow_move_constructible_v<T>::value)
+    // {
+    // }
+
+    std::size_t i = 0;
+    for (; i < gapIndex; ++i)
+    {
+        construct(newData + i, std::move_if_noexcept(m_data[i]));
+        destroy(m_data + i);
+    }
+    for (; i < m_size; ++i)
+    {
+        construct(newData + i + gapWidth, std::move_if_noexcept(m_data[i]));
+        destroy(m_data + i);
+    }
+
+    // Deallocate old memory (m_data) and update m_data with the new buffer
+    std::allocator_traits<Allocator>::deallocate(m_alloc, m_data, m_capacity);
+    m_data = newData;
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+inline void ArrayList<T, Allocator, GrowthPolicy>::realloc(std::size_t newCapacity)
+{
+    T* newData = std::allocator_traits<Allocator>::allocate(m_alloc, newCapacity);
+
+    try
+    {
+        // Copy/move container contents to new memory (newData)
+        moveToNewBuffer(newData);
+    }
+    catch (...)
+    {
+        std::allocator_traits<Allocator>::deallocate(m_alloc, newData, newCapacity);
+        throw;
+    }
+
+    // Update capacity
+    m_capacity = newCapacity;
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <class InputIt>
+void ArrayList<T, Allocator, GrowthPolicy>::copyConstructRange(InputIt first, InputIt last, std::size_t size)
+{
+    // Grow capacity to at least the size of the range
+    if (m_capacity < size)
+    {
+        realloc(m_growth(m_capacity, size));
+    }
+
+    try
+    {
+        // Fill the buffer with T objects
+        for (; first != last; ++first, ++m_size)
+        {
+            construct(m_data + m_size, *first);
+        }
+    }
+    catch (...)
+    {
+        // T's constructor threw an exception.
+        // deallocate constructed elements and the internal buffer
+        clear();
+        std::allocator_traits<Allocator>::deallocate(m_alloc, m_data, m_capacity);
+        throw;
+    }
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <typename... Args>
+void ArrayList<T, Allocator, GrowthPolicy>::copyConstructValue(std::size_t count, Args&&... args)
+{
+    // Grow capacity to at least desired count
+    if (m_capacity < count)
+    {
+        realloc(m_growth(m_capacity, count));
+    }
+
+    try
+    {
+        // Fill the buffer with count T objects
+        for (; m_size < count; ++m_size)
+        {
+            construct(m_data + m_size, std::forward<Args>(args)...);
+        }
+    }
+    catch (...)
+    {
+        // T's constructor threw an exception.
+        // deallocate constructed elements and the internal buffer
+        clear();
+        std::allocator_traits<Allocator>::deallocate(m_alloc, m_data, m_capacity);
+        throw;
+    }
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <typename... Args>
+inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<T, Allocator, GrowthPolicy>::emplaceRealloc(
+    std::size_t index, std::size_t count, Args&&... args)
+{
+    const std::size_t NEW_CAPACITY = m_growth(m_capacity, m_size + count);
+    T* newData = std::allocator_traits<Allocator>::allocate(m_alloc, NEW_CAPACITY);
+
+    // Construct the new elements first so a throwing T constructor leaves *this unchanged.
+    std::size_t constructed = 0;
+    try
+    {
+        for (; constructed < count; ++constructed)
+        {
+            construct(newData + index + constructed, std::forward<Args>(args)...);
+        }
+    }
+    catch (...)
+    {
+        for (std::size_t i = 0; i < constructed; ++i)
+        {
+            destroy(newData + index + i);
+        }
+        std::allocator_traits<Allocator>::deallocate(m_alloc, newData, NEW_CAPACITY);
+        throw;
+    }
+
+    // Copy/move container contents to new memory (newData), ignoring the inserted elements
+    moveToNewBuffer(newData, index, count);
+
+    // Update capacity and size
+    m_capacity = NEW_CAPACITY;
+    m_size += count;
+    return iterator(m_data + index);
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <typename InputIt>
+inline typename ArrayList<T, Allocator, GrowthPolicy>::iterator ArrayList<
+    T, Allocator, GrowthPolicy>::insertRangeRealloc(std::size_t index, std::size_t count, InputIt first)
+{
+    const std::size_t NEW_CAPACITY = m_growth(m_capacity, m_size + count);
+    T* newData = std::allocator_traits<Allocator>::allocate(m_alloc, NEW_CAPACITY);
+
+    // Construct the new elements first so a throwing T constructor or InputIt operation leaves *this unchanged.
+    std::size_t constructed = 0;
+    try
+    {
+        for (; constructed < count; ++constructed, ++first)
+        {
+            construct(newData + index + constructed, *first);
+        }
+    }
+    catch (...)
+    {
+        for (std::size_t i = 0; i < constructed; ++i)
+        {
+            destroy(newData + index + i);
+        }
+        std::allocator_traits<Allocator>::deallocate(m_alloc, newData, NEW_CAPACITY);
+        throw;
+    }
+
+    // Copy/move container contents to new memory (newData), ignoring the inserted elements
+    moveToNewBuffer(newData, index, count);
+
+    // Update capacity and size
+    m_capacity = NEW_CAPACITY;
+    m_size += count;
+    return iterator(m_data + index);
+}
+
+template <typename T, typename Allocator, typename GrowthPolicy>
+template <typename... Args>
+inline void ArrayList<T, Allocator, GrowthPolicy>::resizeImpl(std::size_t count, Args&&... args)
+{
+    if (count > m_capacity)
+    {
+        realloc(m_growth(m_capacity, count));
+    }
+
+    namespace icc = internal::contiguous_container;
+    icc::resize(m_alloc, *this, count, std::forward<Args>(args)...);
+    m_size = count;
+}
+
 /// endregion - array_list Inline Implementation ///
 
 } // namespace stdx

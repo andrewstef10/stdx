@@ -191,6 +191,74 @@ TYPED_TEST_P(ListTest, MoveAssignmentOverwritesExisting)
     EXPECT_EQ(dest[1], TestValues<T>::VALUES[1]);
 }
 
+// ======================================
+// === Construct From Count / Value ====
+// ======================================
+
+TYPED_TEST_P(ListTest, CountConstructorZeroIsEmpty)
+{
+    TypeParam list(0);
+    EXPECT_TRUE(list.empty());
+    EXPECT_EQ(list.size(), 0U);
+}
+
+TYPED_TEST_P(ListTest, CountConstructorSingleElement)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list(1);
+    ASSERT_EQ(list.size(), 1U);
+    EXPECT_EQ(list[0], T{});
+}
+
+TYPED_TEST_P(ListTest, CountConstructorCreatesDefaultElements)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list(TestValues<T>::SIZE);
+    ASSERT_EQ(list.size(), TestValues<T>::SIZE);
+    for (std::size_t i = 0; i < TestValues<T>::SIZE; ++i)
+    {
+        EXPECT_EQ(list[i], T{});
+    }
+}
+
+TYPED_TEST_P(ListTest, CountValueConstructorZeroIsEmpty)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list(0, TestValues<T>::UPDATED);
+    EXPECT_TRUE(list.empty());
+    EXPECT_EQ(list.size(), 0U);
+}
+
+TYPED_TEST_P(ListTest, CountValueConstructorSingleElement)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list(1, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), 1U);
+    EXPECT_EQ(list[0], TestValues<T>::UPDATED);
+}
+
+TYPED_TEST_P(ListTest, CountValueConstructorFillsWithValue)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list(TestValues<T>::SIZE, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), TestValues<T>::SIZE);
+    for (std::size_t i = 0; i < TestValues<T>::SIZE; ++i)
+    {
+        EXPECT_EQ(list[i], TestValues<T>::UPDATED);
+    }
+}
+
+TYPED_TEST_P(ListTest, CountValueConstructorElementsAreIndependentCopies)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list(TestValues<T>::SIZE, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), TestValues<T>::SIZE);
+    list[0] = TestValues<T>::VALUES[0];
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[2], TestValues<T>::UPDATED);
+}
+
 // ==========================
 // ====== Push / Pop ========
 // ==========================
@@ -326,6 +394,135 @@ TYPED_TEST_P(ListTest, InsertSelfReferenceValue)
     EXPECT_EQ(list[1], TestValues<T>::VALUES[0]);
     EXPECT_EQ(list[2], TestValues<T>::VALUES[1]);
     EXPECT_EQ(list[3], TestValues<T>::VALUES[2]);
+}
+
+TYPED_TEST_P(ListTest, InsertCountAtBeginShiftsExistingElements)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[1]});
+    auto it = list.insert(list.begin(), 2, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[1], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[2], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[3], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list.begin(), it);
+}
+
+TYPED_TEST_P(ListTest, InsertCountAtEndAppendsValues)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[1]});
+    auto it = list.insert(list.end(), 2, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list[2], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[3], TestValues<T>::UPDATED);
+    EXPECT_EQ(*it, TestValues<T>::UPDATED);
+}
+
+TYPED_TEST_P(ListTest, InsertCountAtMiddleShiftsTail)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[2]});
+    auto it = list.insert(list.begin() + 1, 2, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[2], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[3], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(*it, TestValues<T>::UPDATED);
+}
+
+TYPED_TEST_P(ListTest, InsertCountZeroIsNoop)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[1]});
+    auto it = list.insert(list.begin() + 1, 0, TestValues<T>::UPDATED);
+    ASSERT_EQ(list.size(), 2U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list.begin() + 1, it);
+}
+
+TYPED_TEST_P(ListTest, InsertCountSelfReferenceValue)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::MakeFromTestValues();
+    auto it = list.insert(list.begin(), 2, list[2]);
+    ASSERT_EQ(list.size(), 5U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(list[1], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(list[2], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[3], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list[4], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(*it, TestValues<T>::VALUES[2]);
+}
+
+TYPED_TEST_P(ListTest, InsertRangeAtBeginShiftsExistingElements)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[1], TestValues<T>::VALUES[2]});
+    TypeParam src = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::UPDATED});
+    auto it = list.insert(list.begin(), src.begin(), src.end());
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[2], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list[3], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(list.begin(), it);
+}
+
+TYPED_TEST_P(ListTest, InsertRangeAtEndAppendsValues)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[1]});
+    TypeParam src = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[2], TestValues<T>::UPDATED});
+    auto it = list.insert(list.end(), src.begin(), src.end());
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list[2], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(list[3], TestValues<T>::UPDATED);
+    EXPECT_EQ(*it, TestValues<T>::VALUES[2]);
+}
+
+TYPED_TEST_P(ListTest, InsertRangeAtMiddleShiftsTail)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[2]});
+    TypeParam src = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[1], TestValues<T>::UPDATED});
+    auto it = list.insert(list.begin() + 1, src.begin(), src.end());
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list[2], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[3], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(*it, TestValues<T>::VALUES[1]);
+}
+
+TYPED_TEST_P(ListTest, InsertRangeEmptyIsNoop)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0]});
+    TypeParam empty;
+    auto it = list.insert(list.end(), empty.begin(), empty.end());
+    ASSERT_EQ(list.size(), 1U);
+    EXPECT_EQ(list.end(), it);
+}
+
+TYPED_TEST_P(ListTest, InsertInitializerListAtMiddleShiftsTail)
+{
+    using T = typename TypeParam::value_type;
+    TypeParam list = ContainerFactory<TypeParam>::Make({TestValues<T>::VALUES[0], TestValues<T>::VALUES[2]});
+    auto it = list.insert(list.begin() + 1, {TestValues<T>::VALUES[1], TestValues<T>::UPDATED});
+    ASSERT_EQ(list.size(), 4U);
+    EXPECT_EQ(list[0], TestValues<T>::VALUES[0]);
+    EXPECT_EQ(list[1], TestValues<T>::VALUES[1]);
+    EXPECT_EQ(list[2], TestValues<T>::UPDATED);
+    EXPECT_EQ(list[3], TestValues<T>::VALUES[2]);
+    EXPECT_EQ(*it, TestValues<T>::VALUES[1]);
 }
 
 // ==========================
@@ -634,16 +831,21 @@ REGISTER_TYPED_TEST_SUITE_P(
     CopyConstructorIsDeepCopy, MoveConstructorFromEmpty, MoveConstructorFromNonEmpty, MoveConstructorLeavesSourceEmpty,
     CopyAssignmentFromEmpty, CopyAssignmentFromNonEmpty, CopyAssignmentOverwritesExisting, CopyAssignmentIsDeepCopy,
     MoveAssignmentFromEmpty, MoveAssignmentFromNonEmpty, MoveAssignmentLeavesSourceEmpty,
-    MoveAssignmentOverwritesExisting, PushBackCopyAppendsValue, PushBackMoveAppendsValue,
+    MoveAssignmentOverwritesExisting, CountConstructorZeroIsEmpty, CountConstructorSingleElement,
+    CountConstructorCreatesDefaultElements, CountValueConstructorZeroIsEmpty, CountValueConstructorSingleElement,
+    CountValueConstructorFillsWithValue, CountValueConstructorElementsAreIndependentCopies,
+    PushBackCopyAppendsValue, PushBackMoveAppendsValue,
     PushBackMultiplePreservesOrder, PopBackRemovesLastElement, PopBackToEmpty, InsertIntoEmptyContainer,
     InsertAtBeginShiftsExistingElements, InsertAtEndAppendsValue, InsertAtMiddleShiftsTail,
-    InsertMoveAtBeginShiftsExistingElements, InsertSelfReferenceValue, EraseFirstElementShiftsRemaining,
-    EraseLastElement, EraseRemovesElementAndShiftsTail, EraseOnlyElementLeavesContainerEmpty,
-    EraseFullRangeEmptiesContainer, EraseRangeRemovesAllElementsInRange, ClearOnEmptyContainerIsNoop,
-    ClearRemovesAllElements, ClearPreservesCapacity, ClearThenPushBackWorks, SwapExchangesContents,
-    SwapWithEmptyContainer, SwapTwoEmptyContainersRemainsEmpty, SwapBothContainersUsableAfterSwap,
-    EqualsTrueForSameElements, EqualsFalseForDifferentElements, EqualsFalseForDifferentSizes,
-    LessThanLexicographicallyOrders, LessThanTrueWhenSizeSmallerAndPrefixEqual,
+    InsertMoveAtBeginShiftsExistingElements, InsertSelfReferenceValue, InsertCountAtBeginShiftsExistingElements,
+    InsertCountAtEndAppendsValues, InsertCountAtMiddleShiftsTail, InsertCountZeroIsNoop, InsertCountSelfReferenceValue,
+    InsertRangeAtBeginShiftsExistingElements, InsertRangeAtEndAppendsValues, InsertRangeAtMiddleShiftsTail,
+    InsertRangeEmptyIsNoop, InsertInitializerListAtMiddleShiftsTail, EraseFirstElementShiftsRemaining, EraseLastElement,
+    EraseRemovesElementAndShiftsTail, EraseOnlyElementLeavesContainerEmpty, EraseFullRangeEmptiesContainer,
+    EraseRangeRemovesAllElementsInRange, ClearOnEmptyContainerIsNoop, ClearRemovesAllElements, ClearPreservesCapacity,
+    ClearThenPushBackWorks, SwapExchangesContents, SwapWithEmptyContainer, SwapTwoEmptyContainersRemainsEmpty,
+    SwapBothContainersUsableAfterSwap, EqualsTrueForSameElements, EqualsFalseForDifferentElements,
+    EqualsFalseForDifferentSizes, LessThanLexicographicallyOrders, LessThanTrueWhenSizeSmallerAndPrefixEqual,
     LessOrEqualAndGreaterOrEqualTrueWhenEqual, AllComparisonOperatorsTrueForTwoEmptyContainers, ResizeSameSizeIsNoop,
     ResizeToZeroFromNonEmpty, ResizeLargerDefaultInsertsNewElements, ResizeLargerPreservesExistingElements,
     ResizeSmallerReducesSizeKeepsFrontElements, ResizeSmallerPreservesCapacity,

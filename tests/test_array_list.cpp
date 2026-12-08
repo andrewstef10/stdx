@@ -1,6 +1,8 @@
 #include <cstddef>
 #include <gtest/gtest.h>
 #include <stdx/array_list.h>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -20,6 +22,82 @@ INSTANTIATE_TYPED_TEST_SUITE_P(ArrayListContiguousContainerTests, ContiguousCont
 INSTANTIATE_TYPED_TEST_SUITE_P(ArrayListListTests, ListTest, ArrayListTypes);
 
 // ===== Constructor / Assignment Tests =====
+
+namespace {
+
+// Throws from its default/copy constructor once `constructionCount` reaches `throwOnConstruction`, to exercise
+// constructors' behavior when an element's constructor fails partway through. `throwOnConstruction == 0`
+// disables throwing. Each successfully-constructed instance gets a unique `id` (distinct from the user-supplied
+// `value`, which copies may share), recorded in `destroyedIds` when its destructor runs; this lets a test tell a
+// leaked object apart from a double-destroyed one even when the two happen to cancel out in aggregate counts.
+struct ThrowsAfterNConstructions
+{
+    static int constructionCount;
+    static int throwOnConstruction;
+    static int destructorCount;
+    static int nextId;
+    static std::vector<int> destroyedIds;
+
+    int value;
+    int id;
+
+    explicit ThrowsAfterNConstructions(int v = 0)
+        : value(v)
+        , id(nextId++)
+    {
+        ++constructionCount;
+        if (constructionCount == throwOnConstruction)
+        {
+            throw std::runtime_error("ThrowsAfterNConstructions: construction limit reached");
+        }
+    }
+    ThrowsAfterNConstructions(const ThrowsAfterNConstructions& other)
+        : value(other.value)
+        , id(nextId++)
+    {
+        ++constructionCount;
+        if (constructionCount == throwOnConstruction)
+        {
+            throw std::runtime_error("ThrowsAfterNConstructions: construction limit reached");
+        }
+    }
+    ~ThrowsAfterNConstructions()
+    {
+        ++destructorCount;
+        destroyedIds.push_back(id);
+    }
+};
+
+int ThrowsAfterNConstructions::constructionCount = 0;
+int ThrowsAfterNConstructions::throwOnConstruction = 0;
+int ThrowsAfterNConstructions::destructorCount = 0;
+int ThrowsAfterNConstructions::nextId = 0;
+std::vector<int> ThrowsAfterNConstructions::destroyedIds;
+
+// Resets all of ThrowsAfterNConstructions' bookkeeping so a test starts from a clean baseline.
+void resetThrowsAfterNConstructions()
+{
+    ThrowsAfterNConstructions::throwOnConstruction = 0;
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+    ThrowsAfterNConstructions::nextId = 0;
+    ThrowsAfterNConstructions::destroyedIds.clear();
+}
+
+// Asserts that every successful construction was destroyed exactly once: no object was leaked (never destroyed)
+// and none was double-destroyed. Catches both even if a leak and a double-destroy happen to cancel out in a plain
+// construction-count-vs-destruction-count comparison.
+void expectNoLeaksOrDoubleDestroys()
+{
+    const std::vector<int>& destroyed = ThrowsAfterNConstructions::destroyedIds;
+    std::set<int> uniqueIds(destroyed.begin(), destroyed.end());
+    EXPECT_EQ(destroyed.size(), uniqueIds.size()) << "an element was destroyed more than once";
+    // Exactly one construction attempt (the one that threw) never produced an object; every other id must appear.
+    EXPECT_EQ(static_cast<std::size_t>(ThrowsAfterNConstructions::nextId) - 1, destroyed.size())
+        << "an element was constructed but never destroyed";
+}
+
+} // namespace
 
 TEST(ArrayListConstructorTest, DefaultConstructorEmpty)
 {
@@ -66,6 +144,28 @@ TEST(ArrayListConstructorTest, CopyConstructorIsDeepCopy)
     EXPECT_EQ(99, dst[0]);
 }
 
+TEST(ArrayListConstructorTest, CopyConstructorThrowingCopyPropagatesException)
+{
+    ThrowsAfterNConstructions::throwOnConstruction = 0; // disabled while building the source
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+
+    stdx::ArrayList<ThrowsAfterNConstructions> src;
+    for (int i = 0; i < 5; ++i)
+    {
+        src.emplaceBack(i);
+    }
+
+    ThrowsAfterNConstructions::constructionCount = 0; // isolate copies attributable to the copy ctor under test
+    ThrowsAfterNConstructions::destructorCount = 0;
+    ThrowsAfterNConstructions::throwOnConstruction = 3; // third copy throws
+
+    EXPECT_THROW(stdx::ArrayList<ThrowsAfterNConstructions> dst(src), std::runtime_error);
+
+    // The two elements copy-constructed before the throw must each be destroyed exactly once.
+    EXPECT_EQ(2, ThrowsAfterNConstructions::destructorCount);
+}
+
 TEST(ArrayListConstructorTest, MoveConstructorFromEmpty)
 {
     stdx::ArrayList<int> src;
@@ -98,6 +198,32 @@ TEST(ArrayListConstructorTest, MoveConstructorSourceBecomesEmpty)
     EXPECT_TRUE(src.empty());
     EXPECT_EQ(0u, src.size());
     EXPECT_EQ(nullptr, src.data());
+}
+
+TEST(ArrayListConstructorTest, MoveConstructorNeverThrowsBecauseItStealsBuffer)
+{
+    ThrowsAfterNConstructions::throwOnConstruction = 0; // disabled while building the source
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+
+    stdx::ArrayList<ThrowsAfterNConstructions> src;
+    for (int i = 0; i < 5; ++i)
+    {
+        src.emplaceBack(i);
+    }
+    const ThrowsAfterNConstructions* srcData = src.data();
+
+    ThrowsAfterNConstructions::constructionCount = 0; // isolate constructions attributable to the move ctor under test
+    ThrowsAfterNConstructions::throwOnConstruction = 1; // would throw immediately if any element were constructed
+
+    stdx::ArrayList<ThrowsAfterNConstructions> dst(std::move(src));
+
+    // The move ctor takes ownership of src's buffer instead of constructing new elements, so no element
+    // constructor runs and dst's data is the exact same buffer src used to own.
+    EXPECT_EQ(0, ThrowsAfterNConstructions::constructionCount);
+    EXPECT_EQ(srcData, dst.data());
+    ASSERT_EQ(5u, dst.size());
+    EXPECT_TRUE(src.empty());
 }
 
 TEST(ArrayListConstructorTest, CopyAssignmentEmpty)
@@ -153,6 +279,30 @@ TEST(ArrayListConstructorTest, CopyAssignmentIsDeepCopy)
     EXPECT_EQ(42, dst[0]);
 }
 
+TEST(ArrayListConstructorTest, CopyAssignmentGrowingThrowingCopyPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> src;
+        for (int i = 0; i < 5; ++i)
+        {
+            src.emplaceBack(i);
+        }
+
+        stdx::ArrayList<ThrowsAfterNConstructions> dst;
+        dst.reserve(5); // avoid a realloc of dst's own elements: isolates the assignment's own copies
+        dst.emplaceBack(99);
+        dst.emplaceBack(98);
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second newly copy-constructed element throws
+
+        EXPECT_THROW(dst = src, std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
 TEST(ArrayListConstructorTest, MoveAssignmentEmpty)
 {
     stdx::ArrayList<int> src;
@@ -203,6 +353,127 @@ TEST(ArrayListConstructorTest, MoveAssignmentOverwritesExisting)
 
     ASSERT_EQ(1u, dst.size());
     EXPECT_EQ(7, dst[0]);
+}
+
+// ===== Construct From Count / Count+Value Tests =====
+
+TEST(ArrayListConstructorTest, CountConstructorZeroHasNoAllocation)
+{
+    stdx::ArrayList<int> v(0);
+    EXPECT_EQ(0u, v.size());
+    EXPECT_EQ(0u, v.capacity());
+    EXPECT_EQ(nullptr, v.data());
+}
+
+TEST(ArrayListConstructorTest, CountConstructorCapacityAtLeastCount)
+{
+    stdx::ArrayList<int> v(5);
+    EXPECT_GE(v.capacity(), 5u);
+}
+
+TEST(ArrayListConstructorTest, CountConstructorManyElementsTriggersGrowth)
+{
+    // Large enough to force multiple reallocations under DoublingGrowth
+    stdx::ArrayList<int> v(50);
+    ASSERT_EQ(50u, v.size());
+    for (std::size_t i = 0; i < 50; ++i)
+    {
+        EXPECT_EQ(0, v[i]);
+    }
+}
+
+TEST(ArrayListConstructorTest, CountConstructorThrowingTypePropagatesException)
+{
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+    ThrowsAfterNConstructions::throwOnConstruction = 3; // third construction throws
+
+    EXPECT_THROW(stdx::ArrayList<ThrowsAfterNConstructions> v(5), std::runtime_error);
+
+    // The two elements constructed before the throw must each be destroyed exactly once.
+    EXPECT_EQ(2, ThrowsAfterNConstructions::destructorCount);
+}
+
+TEST(ArrayListConstructorTest, CountValueConstructorZeroHasNoAllocation)
+{
+    stdx::ArrayList<int> v(0, 7);
+    EXPECT_EQ(0u, v.size());
+    EXPECT_EQ(0u, v.capacity());
+    EXPECT_EQ(nullptr, v.data());
+}
+
+TEST(ArrayListConstructorTest, CountValueConstructorCapacityAtLeastCount)
+{
+    stdx::ArrayList<int> v(5, 1);
+    EXPECT_GE(v.capacity(), 5u);
+}
+
+TEST(ArrayListConstructorTest, CountValueConstructorWithStringIsIndependentCopy)
+{
+    stdx::ArrayList<std::string> v(3, std::string("abc"));
+    ASSERT_EQ(3u, v.size());
+    v[0] += "x";
+    EXPECT_EQ("abcx", v[0]);
+    EXPECT_EQ("abc", v[1]);
+    EXPECT_EQ("abc", v[2]);
+}
+
+TEST(ArrayListConstructorTest, CountValueConstructorThrowingCopyPropagatesException)
+{
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+    ThrowsAfterNConstructions::throwOnConstruction = 3; // third copy throws
+
+    ThrowsAfterNConstructions prototype(1);
+    ThrowsAfterNConstructions::constructionCount = 0; // isolate copies attributable to the container construction
+    ThrowsAfterNConstructions::destructorCount = 0;
+
+    EXPECT_THROW(stdx::ArrayList<ThrowsAfterNConstructions> v(5, prototype), std::runtime_error);
+
+    // The two copies constructed before the throw must each be destroyed exactly once.
+    EXPECT_EQ(2, ThrowsAfterNConstructions::destructorCount);
+}
+
+TEST(ArrayListConstructorTest, IteratorRangeConstructorThrowingCopyPropagatesException)
+{
+    ThrowsAfterNConstructions::throwOnConstruction = 0; // disabled while building the source
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+
+    stdx::ArrayList<ThrowsAfterNConstructions> src;
+    for (int i = 0; i < 5; ++i)
+    {
+        src.emplaceBack(i);
+    }
+
+    ThrowsAfterNConstructions::constructionCount = 0; // isolate copies attributable to the range ctor under test
+    ThrowsAfterNConstructions::destructorCount = 0;
+    ThrowsAfterNConstructions::throwOnConstruction = 3; // third copy throws
+
+    EXPECT_THROW(stdx::ArrayList<ThrowsAfterNConstructions> dst(src.begin(), src.end()), std::runtime_error);
+
+    // The two elements copy-constructed before the throw must each be destroyed exactly once.
+    EXPECT_EQ(2, ThrowsAfterNConstructions::destructorCount);
+}
+
+TEST(ArrayListConstructorTest, InitializerListConstructorThrowingCopyPropagatesException)
+{
+    ThrowsAfterNConstructions::throwOnConstruction = 0; // disabled while building the initializer_list's backing array
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::destructorCount = 0;
+
+    std::initializer_list<ThrowsAfterNConstructions> initList = {
+        ThrowsAfterNConstructions(1), ThrowsAfterNConstructions(2), ThrowsAfterNConstructions(3),
+        ThrowsAfterNConstructions(4), ThrowsAfterNConstructions(5)};
+
+    ThrowsAfterNConstructions::constructionCount = 0; // isolate copies attributable to the ctor under test
+    ThrowsAfterNConstructions::destructorCount = 0;
+    ThrowsAfterNConstructions::throwOnConstruction = 3; // third copy throws
+
+    EXPECT_THROW(stdx::ArrayList<ThrowsAfterNConstructions> v(initList), std::runtime_error);
+
+    // The two elements copy-constructed before the throw must each be destroyed exactly once.
+    EXPECT_EQ(2, ThrowsAfterNConstructions::destructorCount);
 }
 
 // ===== Element Access Tests =====
@@ -689,6 +960,26 @@ TEST(ArrayListCapacityTest, ReservePreservesElements)
     EXPECT_EQ(3, v[2]);
 }
 
+TEST(ArrayListCapacityTest, ReserveThrowingCopyDuringGrowthPropagatesException)
+{
+    // ThrowsAfterNConstructions has no move constructor, so growth's existing-element transfer falls back to copy.
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        for (int i = 0; i < 4; ++i)
+        {
+            v.emplaceBack(i);
+        }
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second transferred element's copy throws
+
+        EXPECT_THROW(v.reserve(10), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
 TEST(ArrayListCapacityTest, ShrinkToFitReducesCapacityToSize)
 {
     stdx::ArrayList<int, stdx::Allocator<int>, stdx::DoublingGrowth<>> v;
@@ -713,6 +1004,27 @@ TEST(ArrayListCapacityTest, ShrinkToFitPreservesElements)
     EXPECT_EQ(30, v[2]);
 }
 
+TEST(ArrayListCapacityTest, ShrinkToFitThrowingCopyDuringShrinkPropagatesException)
+{
+    // ThrowsAfterNConstructions has no move constructor, so the shrink's element transfer falls back to copy.
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        for (int i = 0; i < 3; ++i)
+        {
+            v.emplaceBack(i);
+        }
+        ASSERT_GT(v.capacity(), v.size()); // spare capacity for shrinkToFit to reclaim
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second transferred element's copy throws
+
+        EXPECT_THROW(v.shrinkToFit(), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
 TEST(ArrayListCapacityTest, ShrinkToFitOnAlreadyFitContainer)
 {
     stdx::ArrayList<int> v; // exact_growth: capacity always equals size
@@ -733,6 +1045,44 @@ TEST(ArrayListCapacityTest, ShrinkToFitOnEmpty)
     EXPECT_EQ(0u, v.size());
     v.shrinkToFit();
     EXPECT_EQ(0u, v.capacity());
+}
+
+// ===== Assign Tests =====
+
+TEST(ArrayListAssignTest, AssignCountGrowingThrowingCopyPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        ThrowsAfterNConstructions prototype(1);
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 3; // third copy throws
+
+        EXPECT_THROW(v.assign(5, prototype), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
+TEST(ArrayListAssignTest, AssignRangeGrowingThrowingCopyPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> src;
+        for (int i = 0; i < 5; ++i)
+        {
+            src.emplaceBack(i);
+        }
+        stdx::ArrayList<ThrowsAfterNConstructions> dst;
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 3; // third copy throws
+
+        EXPECT_THROW(dst.assign(src.begin(), src.end()), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
 }
 
 // ===== Modifier Tests =====
@@ -934,6 +1284,101 @@ TEST(ArrayListModifierTest, InsertSelfReferenceWithSpareCapacity)
     EXPECT_EQ(20, v[3]);
     EXPECT_EQ(30, v[4]);
     EXPECT_EQ(20, *it);
+}
+
+TEST(ArrayListModifierTest, InsertNonReallocMultiElementThrowingCopyPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        v.reserve(10); // spare capacity: forces the non-reallocating insert path
+        for (int i = 0; i < 3; ++i)
+        {
+            v.emplaceBack(i);
+        }
+
+        // Three more copies happen before the throw: the value copied out of v[0] (to stay correct if it aliases
+        // a shifted element), plus two elements shifted into raw storage by the insert.
+        ThrowsAfterNConstructions::throwOnConstruction = ThrowsAfterNConstructions::constructionCount + 3;
+
+        EXPECT_THROW(v.insert(v.begin(), 4, v[0]), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
+TEST(ArrayListModifierTest, InsertReallocNewElementThrowingCopyPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        v.emplaceBack(1);
+        v.emplaceBack(2);
+        ASSERT_EQ(v.size(), v.capacity()); // no spare capacity: forces the reallocating insert path
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second newly inserted copy throws
+
+        EXPECT_THROW(v.insert(v.begin() + 1, 3, v[0]), std::runtime_error);
+    }
+
+    // The reallocating insert constructs its new elements before touching any existing one, so a throw here must
+    // leave every construction (old and new) cleanly destroyed exactly once.
+    expectNoLeaksOrDoubleDestroys();
+}
+
+TEST(ArrayListModifierTest, InsertReallocExistingElementThrowingCopyPropagatesException)
+{
+    // ThrowsAfterNConstructions has no move constructor, so the existing elements' transfer into the new buffer
+    // falls back to copy.
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        v.emplaceBack(1);
+        v.emplaceBack(2);
+        ASSERT_EQ(v.size(), v.capacity()); // no spare capacity: forces the reallocating insert path
+
+        // One copy for the newly inserted element, then two copies transferring the existing elements; the
+        // second transfer throws.
+        ThrowsAfterNConstructions::throwOnConstruction = ThrowsAfterNConstructions::constructionCount + 3;
+
+        EXPECT_THROW(v.insert(v.begin() + 1, 1, v[0]), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
+TEST(ArrayListModifierTest, InsertCountTriggersReallocation)
+{
+    stdx::ArrayList<int> v;
+    v.pushBack(1);
+    v.pushBack(2);
+    ASSERT_EQ(v.size(), v.capacity()); // no spare capacity: forces the reallocating path
+    auto it = v.insert(v.begin() + 1, 3, 9);
+    ASSERT_EQ(5u, v.size());
+    EXPECT_EQ(1, v[0]);
+    EXPECT_EQ(9, v[1]);
+    EXPECT_EQ(9, v[2]);
+    EXPECT_EQ(9, v[3]);
+    EXPECT_EQ(2, v[4]);
+    EXPECT_EQ(9, *it);
+}
+
+TEST(ArrayListModifierTest, InsertRangeTriggersReallocation)
+{
+    stdx::ArrayList<int> v;
+    v.pushBack(1);
+    v.pushBack(5);
+    ASSERT_EQ(v.size(), v.capacity()); // no spare capacity: forces the reallocating path
+    std::vector<int> src = {2, 3, 4};
+    auto it = v.insert(v.begin() + 1, src.begin(), src.end());
+    ASSERT_EQ(5u, v.size());
+    EXPECT_EQ(1, v[0]);
+    EXPECT_EQ(2, v[1]);
+    EXPECT_EQ(3, v[2]);
+    EXPECT_EQ(4, v[3]);
+    EXPECT_EQ(5, v[4]);
+    EXPECT_EQ(2, *it);
 }
 
 TEST(ArrayListModifierTest, EraseFirst)
@@ -1601,6 +2046,48 @@ TEST(ArrayListModifierTest, EmplaceBackTriggersGrow)
     }
 }
 
+TEST(ArrayListModifierTest, EmplaceBackThrowingCopyDuringGrowthPropagatesException)
+{
+    // ThrowsAfterNConstructions has no move constructor, so growth's existing-element transfer falls back to copy.
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        for (int i = 0; i < 4; ++i)
+        {
+            v.emplaceBack(i);
+        }
+        ASSERT_EQ(v.size(), v.capacity()); // no spare capacity: the next emplaceBack must grow
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second transferred element's copy throws
+
+        EXPECT_THROW(v.emplaceBack(99), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
+TEST(ArrayListModifierTest, EmplaceBackThrowingConstructorLeavesContainerUnchanged)
+{
+    resetThrowsAfterNConstructions();
+
+    stdx::ArrayList<ThrowsAfterNConstructions> v;
+    v.reserve(4); // spare capacity: isolates the new element's own construction from any growth
+    v.emplaceBack(1);
+    v.emplaceBack(2);
+    ASSERT_EQ(2u, v.size());
+
+    ThrowsAfterNConstructions::constructionCount = 0;
+    ThrowsAfterNConstructions::throwOnConstruction = 1; // throws immediately on the new element's construction
+
+    EXPECT_THROW(v.emplaceBack(99), std::runtime_error);
+
+    // A throw while constructing the new element itself must leave the existing elements untouched.
+    EXPECT_EQ(2u, v.size());
+    EXPECT_EQ(1, v[0].value);
+    EXPECT_EQ(2, v[1].value);
+}
+
 TEST(ArrayListModifierTest, EmplaceIntoEmpty)
 {
     stdx::ArrayList<int> v;
@@ -1962,6 +2449,24 @@ TEST(ArrayListResizeTest, ResizeLargerToExactCapacityDoesNotReallocate)
     EXPECT_EQ(2u, v.size());
 }
 
+TEST(ArrayListResizeTest, ResizeThrowingDefaultConstructorPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        v.reserve(5); // avoid a realloc during resize: isolates the new default elements' own construction
+        v.emplaceBack(1);
+        v.emplaceBack(2);
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second new default element throws
+
+        EXPECT_THROW(v.resize(5), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
+}
+
 TEST(ArrayListResizeTest, ResizeSmallerReducesSize)
 {
     stdx::ArrayList<int> v;
@@ -2103,6 +2608,25 @@ TEST(ArrayListResizeTest, ResizeWithValueLargerPreservesExistingElements)
     EXPECT_EQ(99, v[2]);
     EXPECT_EQ(99, v[3]);
     EXPECT_EQ(99, v[4]);
+}
+
+TEST(ArrayListResizeTest, ResizeWithValueThrowingCopyConstructorPropagatesException)
+{
+    resetThrowsAfterNConstructions();
+    {
+        stdx::ArrayList<ThrowsAfterNConstructions> v;
+        v.reserve(5); // avoid a realloc during resize: isolates the new elements' own construction
+        v.emplaceBack(1);
+        v.emplaceBack(2);
+        ThrowsAfterNConstructions prototype(9);
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second new copy throws
+
+        EXPECT_THROW(v.resize(5, prototype), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
 }
 
 TEST(ArrayListResizeTest, ResizeWithValueSmallerReducesSize)
@@ -2403,6 +2927,37 @@ TEST(ArrayListMoveAssignmentTest, UnequalAllocatorsDestroysSourceAndExcessDestin
     }
     EXPECT_EQ(1, srcCount);
     EXPECT_EQ(2, dstCount);
+}
+
+TEST(ArrayListMoveAssignmentTest, UnequalAllocatorsThrowingCopyPropagatesException)
+{
+    // ThrowsAfterNConstructions has no move constructor, so the element-wise fallback falls back to its copy
+    // constructor.
+    using list = stdx::ArrayList<ThrowsAfterNConstructions, TrackingAllocator<ThrowsAfterNConstructions, false>>;
+
+    resetThrowsAfterNConstructions();
+    {
+        list src;
+        src.reserve(4);
+        for (int i = 0; i < 4; ++i)
+        {
+            src.emplaceBack(i);
+        }
+
+        list dst;
+        dst.reserve(4); // avoid a realloc of dst's own element: isolates the element-wise fallback's own copies
+        dst.emplaceBack(99);
+
+        ASSERT_TRUE(src.getAllocator() != dst.getAllocator());
+
+        ThrowsAfterNConstructions::throwOnConstruction =
+            ThrowsAfterNConstructions::constructionCount + 2; // second move-constructed (copy fallback) element
+                                                                // throws
+
+        EXPECT_THROW(dst = std::move(src), std::runtime_error);
+    }
+
+    expectNoLeaksOrDoubleDestroys();
 }
 
 TEST(ArrayListMoveAssignmentTest, EqualAllocatorsStealBufferWithoutLeak)

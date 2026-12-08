@@ -2,6 +2,7 @@
 #define FIXED_ARRAY_LIST_H
 
 #include "stdx/internal/internal_contiguous_container.h"
+#include <initializer_list>
 #include <stdx/comparable.h>
 #include <stdx/contiguous_container.h>
 #include <stdx/equatable.h>
@@ -58,11 +59,25 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     /// @param other Container to move from.
     FixedArrayList(FixedArrayList&& other) noexcept(std::is_nothrow_move_constructible<T>::value);
 
+    /// @brief Constructs a FixedArrayList containing `count` default inserted T objects.
+    /// @details Time:  O(n)
+    ///          Space: O(1)
+    /// @param count The size of the ArrayList
+    FixedArrayList(std::size_t count);
+
+    /// @brief Constructs a FixedArrayList with `count` copies of `value`.
+    /// @details Time:  O(n)
+    ///          Space: O(1)
+    /// @param count The size of the ArrayList
+    /// @param value The value to initialize elements of the container with
+    FixedArrayList(std::size_t count, const T& value);
+
     /// @brief Constructs a FixedArrayList with contents of the range [`first`, `last`).
     /// @tparam InputIterator Iterator type for `first` and `last`
     /// @param first Iterator defining the start of the range of elements to copy
     /// @param last  Iterator defining the end of the range of elements to copy
-    template <typename InputIterator>
+    template <typename InputIterator,
+              typename = typename std::enable_if<!std::is_integral<InputIterator>::value>::type>
     FixedArrayList(InputIterator first, InputIterator last);
 
     /// @brief Constructs a FixedArrayList from an initializer list of elements
@@ -224,12 +239,46 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
         return emplace(pos, std::move(value));
     }
 
+    /// @brief Inserts `count` copies of `value` before `pos`, shifting elements after `pos` to the right.
+    /// @details Time:  O(n + count) — shifts elements after pos to make room, then fills the gap
+    ///          Space: O(1) — no allocation is performed
+    ///          Invalidates iterators and references from pos onward. Does nothing and returns an iterator to pos if
+    ///          count == 0.
+    /// @param pos   Iterator before which the elements are inserted. May be end().
+    /// @param count Number of copies of `value` to insert.
+    /// @param value Value to copy-construct into each new element.
+    /// @return Iterator to the first inserted element, or to pos if count == 0.
+    /// @exception std::length_error If size() + count > N.
     iterator insert(const_iterator pos, std::size_t count, const T& value);
 
-    template <class InputIt>
+    /// @brief Inserts copies of the elements in [`first`, `last`) before `pos`, shifting elements after `pos` to the
+    ///        right.
+    /// @details Time:  O(n + m) — shifts elements after pos to make room, then fills the gap, where m is the
+    ///          distance between first and last
+    ///          Space: O(1) — no allocation is performed
+    ///          Invalidates iterators and references from pos onward. Does nothing and returns an iterator to pos if
+    ///          first == last. If first or last is an iterator into *this, the behavior is undefined.
+    /// @tparam InputIt Iterator type.
+    /// @param pos   Iterator before which the elements are inserted. May be end().
+    /// @param first Iterator to the first element to copy.
+    /// @param last  Iterator past the last element to copy.
+    /// @return Iterator to the first inserted element, or to pos if first == last.
+    /// @exception std::length_error If size() + distance(first, last) > N.
+    template <class InputIt, typename = typename std::enable_if<!std::is_integral<InputIt>::value>::type>
     iterator insert(const_iterator pos, InputIt first, InputIt last);
 
-    iterator insert(const_iterator pos, std::initializer_list<T> ilist);
+    /// @brief Inserts copies of the elements of `ilist` before `pos`, shifting elements after `pos` to the right.
+    /// @details Time:  O(n + ilist.size()) — shifts elements after pos to make room, then fills the gap
+    ///          Space: O(1) — no allocation is performed
+    ///          Invalidates iterators and references from pos onward.
+    /// @param pos   Iterator before which the elements are inserted. May be end().
+    /// @param ilist Initializer list of elements to copy.
+    /// @return Iterator to the first inserted element, or to pos if ilist is empty.
+    /// @exception std::length_error If size() + ilist.size() > N.
+    iterator insert(const_iterator pos, std::initializer_list<T> ilist)
+    {
+        return insert(pos, ilist.begin(), ilist.end());
+    }
 
     /// @brief Constructs an element in-place before `pos`, forwarding `args` to T's constructor.
     /// @details Time:  O(n) — shifts elements after pos to make room
@@ -296,6 +345,24 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
     /// @brief Fixed sized storage for this container
     alignas(T) unsigned char m_data[sizeof(T) * (N == 0 ? 1 : N)];
 
+    /// @brief Constructs a T at `location` from `args`.
+    /// @param location Raw storage to construct into.
+    /// @param args     Arguments forwarded to T's constructor. Pass nothing for T's default constructor
+    template <typename... Args>
+    void construct(T* location, Args&&... args)
+    {
+        stdx::Allocator<T> alloc; // use default allocator
+        std::allocator_traits<stdx::Allocator<T>>::construct(alloc, location, std::forward<Args>(args)...);
+    }
+
+    /// @brief Destroys the T at `location`.
+    /// @param location Pointer to the live object to destroy.
+    void destroy(T* location)
+    {
+        stdx::Allocator<T> alloc; // use default allocator
+        std::allocator_traits<stdx::Allocator<T>>::destroy(alloc, location);
+    }
+
     /// @brief Resizes the container to contain count elements.
     /// @details Time:  O(n), where n is the difference between the current size and count
     ///          Space: O(1)
@@ -313,55 +380,101 @@ class FixedArrayList : public stdx::ContiguousContainer<FixedArrayList<T, N>, T>
 
 /// region - FixedArrayList Inline Implementation ///
 
-// m_data is raw storage: elements are placement-new'd into it on demand, so zero-initializing the bytes here
-// would be pure overhead. NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-template <typename T, std::size_t N>
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
 inline FixedArrayList<T, N>::FixedArrayList()
     : ContiguousContainer<FixedArrayList, T>()
     , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
 {
 }
 
-// m_data is raw storage: constructCopy below placement-news the live elements.
-// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-template <typename T, std::size_t N>
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
 inline FixedArrayList<T, N>::FixedArrayList(const FixedArrayList& other)
     : ContiguousContainer<FixedArrayList, T>(other)
-    , m_size(other.m_size)
+    , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
 {
     // Copy construct the elements in other
-    stdx::Allocator<T> alloc;
-    namespace icc = internal::contiguous_container;
-    icc::constructCopy(alloc, data(), other.begin(), other.m_size);
+    // Incrementing m_size as we construct is important. If T's constructor throws, ArrayList destructor will clean up
+    // constructed objects.
+    for (; m_size < other.m_size; ++m_size)
+    {
+        construct(data() + m_size, other[m_size]);
+    }
 }
 
-// m_data is raw storage: constructMove below placement-news the live elements.
-// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-template <typename T, std::size_t N>
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
 inline FixedArrayList<T, N>::FixedArrayList(FixedArrayList&& other) noexcept(
     std::is_nothrow_move_constructible<T>::value)
     : ContiguousContainer<FixedArrayList, T>(std::move(other))
-    , m_size(other.m_size)
+    , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
 {
     // Move construct (steal) the elements in other
-    stdx::Allocator<T> alloc;
-    namespace icc = internal::contiguous_container;
-    icc::constructMove(alloc, data(), alloc, other);
+    // Incrementing m_size as we construct is important. If T's constructor throws, ArrayList destructor will clean up
+    // constructed objects.
+    for (; m_size < other.m_size; ++m_size)
+    {
+        construct(data() + m_size, std::move(other[m_size]));
+        destroy(other.data() + m_size); // destroy other's moved from element
+    }
+
     other.m_size = 0;
 }
 
-// m_data is raw storage: constructCopy below placement-news the live elements.
-// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-template <typename T, std::size_t N>
-template <typename InputIterator>
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
+FixedArrayList<T, N>::FixedArrayList(std::size_t count)
+    : ContiguousContainer<FixedArrayList, T>()
+    , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
+{
+    // Ensure size does not exceed FixedArrayList's capacity
+    if (count > N)
+    {
+        throw std::length_error("Attempted to construct a FixedArrayList count objects > N");
+    }
+
+    // Fill the buffer with T objects
+    // Incrementing m_size as we construct is important. If T's constructor throws, ArrayList destructor will clean up
+    // constructed objects.
+    for (; m_size < count; ++m_size)
+    {
+        construct(data() + m_size);
+    }
+}
+
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
+FixedArrayList<T, N>::FixedArrayList(std::size_t count, const T& value)
+    : ContiguousContainer<FixedArrayList, T>()
+    , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
+{
+    // Ensure size does not exceed FixedArrayList's capacity
+    if (count > N)
+    {
+        throw std::length_error("Attempted to construct a FixedArrayList count objects > N");
+    }
+
+    // Fill the buffer with copies of value
+    // Incrementing m_size as we construct is important. If T's constructor throws, ArrayList destructor will clean up
+    // constructed objects.
+    for (; m_size < count; ++m_size)
+    {
+        construct(data() + m_size, value);
+    }
+}
+
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
+template <typename InputIterator, typename>
 inline FixedArrayList<T, N>::FixedArrayList(InputIterator first, InputIterator last)
     : ContiguousContainer<FixedArrayList, T>()
     , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
 {
 
     const std::size_t SIZE = std::distance(first, last);
 
-    // Grow capacity to at least the size of the init list if needed
+    // Ensure size does not exceed FixedArrayList's capacity
     if (SIZE > N)
     {
         throw std::length_error("Attempted to construct a FixedArrayList with first and last iterators pointing to a "
@@ -369,29 +482,34 @@ inline FixedArrayList<T, N>::FixedArrayList(InputIterator first, InputIterator l
     }
 
     // Copy construct the all elements in other
-    namespace icc = internal::contiguous_container;
-    stdx::Allocator<T> alloc;
-    icc::constructCopy(alloc, data(), first, SIZE);
-    m_size = SIZE;
+    // Incrementing m_size as we construct is important. If T's constructor throws, ArrayList destructor will clean up
+    // constructed objects.
+    for (; m_size < SIZE; ++m_size, ++first)
+    {
+        construct(data() + m_size, *first);
+    }
 }
 
-// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
-template <typename T, std::size_t N>
+template <typename T, std::size_t N> // NOLINT(cppcoreguidelines-pro-type-member-init)
 inline FixedArrayList<T, N>::FixedArrayList(std::initializer_list<T> init)
     : ContiguousContainer<FixedArrayList, T>()
     , m_size(0)
+//  , m_data{} elements are placement-new'd into m_data on demand, zero-initializing is overhead
 {
-    // Grow capacity to at least the size of the init list if needed
+    // Ensure size does not exceed FixedArrayList's capacity
     if (init.size() > N)
     {
         throw std::length_error("Attempted to construct a FixedArrayList with initializer_list size() > N");
     }
 
     // Copy construct the all elements in other
-    namespace icc = internal::contiguous_container;
-    stdx::Allocator<T> alloc;
-    icc::constructCopy(alloc, data(), init.begin(), init.size());
-    m_size = init.size();
+    // Incrementing m_size as we construct is important. If T's constructor throws, ArrayList destructor will clean up
+    // constructed objects.
+    typename std::initializer_list<T>::iterator initIter = init.begin();
+    for (; m_size < init.size(); ++m_size, ++initIter)
+    {
+        construct(data() + m_size, *initIter);
+    }
 }
 
 template <typename T, std::size_t N>
@@ -411,7 +529,7 @@ inline FixedArrayList<T, N>& FixedArrayList<T, N>::operator=(const FixedArrayLis
     // Assign elements from other
     stdx::Allocator<T> alloc;
     namespace icc = internal::contiguous_container;
-    icc::assignCopy(alloc, *this, other.begin(), other.m_size);
+    icc::assignCopyFromRange(alloc, *this, other.begin(), other.m_size);
 
     m_size = other.m_size;
     return *this;
@@ -460,6 +578,47 @@ template <typename T, std::size_t N>
 inline typename FixedArrayList<T, N>::iterator FixedArrayList<T, N>::insert(const_iterator pos, std::size_t count,
                                                                             const T& value)
 {
+    const size_type INDEX = static_cast<size_type>(pos - data());
+    if (count == 0)
+    {
+        return data() + INDEX;
+    }
+    if (m_size + count > N)
+    {
+        throw std::length_error("Attempted to insert into a FixedArrayList beyond its capacity");
+    }
+
+    // Copy value before shifting in case it aliases an element the shift is about to move.
+    const T VALUE_COPY(value);
+
+    stdx::Allocator<T> alloc;
+    namespace icc = internal::contiguous_container;
+    T* insertedElement = icc::insertFill(alloc, *this, INDEX, count, VALUE_COPY);
+    m_size += count;
+    return insertedElement;
+}
+
+template <typename T, std::size_t N>
+template <class InputIt, typename>
+inline typename FixedArrayList<T, N>::iterator FixedArrayList<T, N>::insert(const_iterator pos, InputIt first,
+                                                                            InputIt last)
+{
+    const size_type INDEX = static_cast<size_type>(pos - data());
+    const size_type COUNT = static_cast<size_type>(std::distance(first, last));
+    if (COUNT == 0)
+    {
+        return data() + INDEX;
+    }
+    if (m_size + COUNT > N)
+    {
+        throw std::length_error("Attempted to insert into a FixedArrayList beyond its capacity");
+    }
+
+    stdx::Allocator<T> alloc;
+    namespace icc = internal::contiguous_container;
+    T* insertedElement = icc::insertRange(alloc, *this, INDEX, COUNT, first);
+    m_size += COUNT;
+    return insertedElement;
 }
 
 template <typename T, std::size_t N>

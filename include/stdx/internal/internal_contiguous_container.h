@@ -40,12 +40,14 @@ auto at(Container& container, typename Container::size_type index) -> decltype(c
 template <typename Container>
 bool equals(const Container& lhs, const Container& rhs)
 {
+    using size_type = typename Container::size_type; // typically std::size_t
+
     if (lhs.size() != rhs.size())
     {
         return false;
     }
 
-    for (typename Container::size_type i = 0; i < lhs.size(); ++i)
+    for (size_type i = 0; i < lhs.size(); ++i)
     {
         if (!(lhs[i] == rhs[i]))
         {
@@ -67,7 +69,9 @@ bool equals(const Container& lhs, const Container& rhs)
 template <typename Container>
 bool lessThan(const Container& lhs, const Container& rhs)
 {
-    for (typename Container::size_type i = 0; i < lhs.size() && i < rhs.size(); ++i)
+    using size_type = typename Container::size_type; // typically std::size_t
+
+    for (size_type i = 0; i < lhs.size() && i < rhs.size(); ++i)
     {
         if (lhs[i] < rhs[i])
         {
@@ -81,34 +85,6 @@ bool lessThan(const Container& lhs, const Container& rhs)
     return lhs.size() < rhs.size();
 }
 
-/// @brief Opens a one-slot gap at `index` by moving the elements [index, container.size()) up by one.
-/// @details Time:  O(n), where n = container.size() - index
-///          Space: O(1)
-///          Precondition: index < container.size(), and the container holds raw storage for at least container.size()
-///          + 1 elements. The slot container[container.size()] is raw storage, so the last element is move-constructed
-///          into it through the allocator.
-/// @tparam Allocator std::allocator class or similar.
-/// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
-///         value_type type traits.
-/// @param alloc  Allocator used to construct elements.
-/// @param Container The contiguous container storing elements to shift
-/// @param index  Position of the gap to open.
-template <typename Allocator, typename Container>
-void shiftRight(Allocator& alloc, Container& container, typename Container::size_type index)
-{
-    using size_type = typename Container::size_type; // typically std::size_t
-    const size_type LAST = container.size() - 1;
-
-    // Move construct the last element in the container 1 past the end of the current buffer
-    std::allocator_traits<Allocator>::construct(alloc, container.data() + container.size(), std::move(container[LAST]));
-
-    // Shift the rest of the elements between `index` and the end of the container
-    for (size_type i = LAST; i > index; --i)
-    {
-        container[i] = std::move(container[i - 1]);
-    }
-}
-
 /// @brief Closes the gap [first, last) by moving the elements [last, container.size()) down onto it.
 /// @details Time:  O(n), where n = container.size() - last
 ///          Space: O(1)
@@ -118,60 +94,61 @@ void shiftRight(Allocator& alloc, Container& container, typename Container::size
 ///          for destroying. Does nothing if the range is empty.
 /// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
 ///         value_type type traits.
+/// @tparam SizeType The size_type type trait of the container
 /// @param container The contiguous container storing elements to shift
 /// @param first Position of the first element of the gap to close.
 /// @param last  Position one past the last element of the gap to close.
 /// @return The container's new logical element count (the position where the moved-from tail begins).
-template <typename Container>
-std::size_t shiftLeft(Container& container, typename Container::size_type first, typename Container::size_type last)
+template <typename Container, typename SizeType = typename Container::size_type>
+std::size_t shiftLeft(Container& container, SizeType first, SizeType last)
 {
-    using size_type = typename Container::size_type; // typically std::size_t
-
     if (first == last)
     {
         return container.size();
     }
 
-    size_type left = first;
-    for (size_type right = last; right < container.size(); ++left, ++right)
+    SizeType left = first;
+    for (SizeType right = last; right < container.size(); ++left, ++right)
     {
         container[left] = std::move(container[right]);
     }
     return left;
 }
 
-/// @brief Resizes the container to contain count elements.
-/// @details Time:  O(n), where n is the difference between container.size() and count
+/// @brief Opens a gap of `width` slots at `index` by moving the elements [index, container.size()) up by `width`.
+/// @details Time:  O(n), where n = container.size() - index
 ///          Space: O(1)
-///          Precondition: the buffer holds raw storage for at least count elements.
-///          If container.size() is equal to count, this function does nothing.
-///          If container.size() is greater than count, the buffer is reduced to its first count elements.
-///          If container.size() is less than count, additional elements constructed from `args` are appended.
-///          The caller remains responsible for tracking the new element count.
+///          Precondition: index <= container.size(), and the container holds raw storage for at least
+///          container.size() + width elements. A moved element that lands at or past the original size() is raw
+///          storage, so it is move-constructed through the allocator; one that lands within the original size() is
+///          live, so it is move-assigned. The opened gap itself, [index, index + width), is left untouched: the
+///          caller is responsible for filling it and for tracking the new element count.
 /// @tparam Allocator std::allocator class or similar.
 /// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
 ///         value_type type traits.
-/// @param alloc  Allocator used to construct appended elements or destroy surplus elements.
-/// @param container The contiguous container storing elements to resize
-/// @param count  Number of desired elements in the buffer.
-/// @param args   Arguments forwarded to Container::value_type's constructor if additional Container::value_type
-///               constructions are needed.
-template <typename Allocator, typename Container, typename... Args>
-void resize(Allocator& alloc, Container& container, typename Container::size_type count, Args&&... args)
+/// @tparam SizeType The size_type type trait of the container
+/// @param alloc  Allocator used to construct elements.
+/// @param container The contiguous container storing elements to shift
+/// @param index  Position of the gap to open.
+/// @param width  Number of slots to open. Defaults to 1.
+template <typename Allocator, typename Container, typename SizeType = typename Container::size_type>
+void shiftRight(Allocator& alloc, Container& container, SizeType index, SizeType width = 1)
 {
-    using size_type = typename Container::size_type; // typically std::size_t
-    if (container.size() < count)
+    const SizeType OLD_SIZE = container.size();
+
+    // Walk sources from the end down to index so no source is overwritten before it is read.
+    for (SizeType i = OLD_SIZE; i-- > index;)
     {
-        for (size_type i = container.size(); i < count; ++i)
+        SizeType newPosition = i + width;
+        if (newPosition >= OLD_SIZE)
         {
-            std::allocator_traits<Allocator>::construct(alloc, container.data() + i, std::forward<Args>(args)...);
+            // Construct elements if newPosition is >= than the size of the container
+            std::allocator_traits<Allocator>::construct(alloc, container.data() + newPosition, std::move(container[i]));
         }
-    }
-    else
-    {
-        for (size_type i = container.size(); i > count; --i)
+        else
         {
-            std::allocator_traits<Allocator>::destroy(alloc, container.data() + (i - 1));
+            // Assign elements if newPosition is < the size of the container
+            container[newPosition] = std::move(container[i]);
         }
     }
 }
@@ -187,19 +164,22 @@ void resize(Allocator& alloc, Container& container, typename Container::size_typ
 /// @tparam Allocator std::allocator class or similar.
 /// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
 ///         value_type type traits.
+/// @tparam SizeType The size_type type trait of the container
+/// @tparam T The value_type type trait of the container
 /// @param alloc  Allocator used to construct appended elements.
 /// @param container The contiguous container to emplace into.
 /// @param index  Position at which the new element is constructed (0..container.size()).
 /// @param args   Arguments forwarded to Container::value_type's constructor.
 /// @return Pointer to the newly constructed element.
-template <typename Allocator, typename Container, typename... Args>
-typename Container::value_type* emplaceAt(Allocator& alloc, Container& container, std::size_t index, Args&&... args)
+template <typename Allocator, typename Container, typename... Args, typename SizeType = typename Container::size_type,
+          typename T = typename Container::value_type>
+T* emplaceAt(Allocator& alloc, Container& container, SizeType index, Args&&... args)
 {
     if (index < container.size())
     {
         // Middle: build the value first so it stays correct even when args alias an existing element,
         // open a one-slot gap, then move the value into the now-live slot.
-        typename Container::value_type value(std::forward<Args>(args)...);
+        T value(std::forward<Args>(args)...);
         shiftRight(alloc, container, index);
         container[index] = std::move(value);
     }
@@ -211,24 +191,117 @@ typename Container::value_type* emplaceAt(Allocator& alloc, Container& container
     return container.data() + index;
 }
 
-/// @brief Copy-constructs the elements of `src` into the raw storage at `dest`, in order.
-/// @details Time:  O(n), where n = src.size
+/// @brief Inserts `width` copies of `value` at `index`, opening the gap via shiftRight() and filling it in one call.
+/// @details Time:  O(n + width), where n = container.size() - index
 ///          Space: O(1)
-///          Precondition: dest is raw storage for at least src.size elements and does not overlap src.
+///          Precondition: index <= container.size(), and the container holds raw storage for at least
+///          container.size() + width elements. A gap slot that lands below the pre-shift size() is a live (now
+///          moved-from) element and is copy-assigned; one at or past it is raw storage and is copy-constructed
+///          through the allocator. The caller remains responsible for tracking the new element count.
+/// @tparam Allocator std::allocator class or similar.
+/// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
+///         value_type type traits.
+/// @tparam SizeType The size_type type trait of the container
+/// @tparam T The value_type type trait of the container
+/// @param alloc     Allocator used to construct elements landing in raw storage.
+/// @param container The contiguous container to insert into.
+/// @param index     Position at which the copies are inserted (0..container.size()).
+/// @param width     Number of copies of `value` to insert.
+/// @param value     Value to copy into every inserted slot.
+/// @return Pointer to the first inserted element.
+template <typename Allocator, typename Container, typename SizeType = typename Container::size_type,
+          typename T = typename Container::value_type>
+T* insertFill(Allocator& alloc, Container& container, SizeType index, SizeType width, const T& value)
+{
+    const SizeType OLD_SIZE = container.size();
+    shiftRight(alloc, container, index, width);
+
+    const SizeType ASSIGN_COUNT = width < (OLD_SIZE - index) ? width : (OLD_SIZE - index);
+    SizeType i = 0;
+    for (; i < ASSIGN_COUNT; ++i)
+    {
+        container[index + i] = value;
+    }
+    for (; i < width; ++i)
+    {
+        std::allocator_traits<Allocator>::construct(alloc, container.data() + index + i, value);
+    }
+    return container.data() + index;
+}
+
+/// @brief Inserts `width` elements copied from `first` at `index`.
+/// @details Time:  O(n + width), where n = container.size() - index
+///          Space: O(1)
+///          Precondition: index <= container.size(), and the container holds raw storage for at least
+///          container.size() + width elements. `first` yields at least `width` elements and does not alias the
+///          container. A gap slot that lands below the pre-shift size() is a live (now moved-from) element and is
+///          copy-assigned; one at or past it is raw storage and is copy-constructed through the allocator. The
+///          caller remains responsible for tracking the new element count.
+/// @tparam Allocator std::allocator class or similar.
+/// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
+///         value_type type traits.
+/// @tparam ForwardIt A forward iterator.
+/// @tparam SizeType The size_type type trait of the container
+/// @tparam T The value_type type trait of the container
+/// @param alloc     Allocator used to construct elements landing in raw storage.
+/// @param container The contiguous container to insert into.
+/// @param index     Position at which the elements are inserted (0..container.size()).
+/// @param width     Number of elements to insert.
+/// @param first     Forward iterator to the first of `width` elements to copy in.
+/// @return Pointer to the first inserted element.
+template <typename Allocator, typename Container, typename ForwardIt, typename SizeType = typename Container::size_type,
+          typename T = typename Container::value_type>
+T* insertRange(Allocator& alloc, Container& container, SizeType index, SizeType width, ForwardIt first)
+{
+    const SizeType OLD_SIZE = container.size();
+    shiftRight(alloc, container, index, width);
+
+    const SizeType ASSIGN_COUNT = width < (OLD_SIZE - index) ? width : (OLD_SIZE - index);
+    SizeType i = 0;
+    for (; i < ASSIGN_COUNT; ++i, ++first)
+    {
+        container[index + i] = *first;
+    }
+    for (; i < width; ++i, ++first)
+    {
+        std::allocator_traits<Allocator>::construct(alloc, container.data() + index + i, *first);
+    }
+    return container.data() + index;
+}
+
+/// @brief Resizes the container to contain count elements.
+/// @details Time:  O(n), where n is the difference between container.size() and count
+///          Space: O(1)
+///          Precondition: the buffer holds raw storage for at least count elements.
+///          If container.size() is equal to count, this function does nothing.
+///          If container.size() is greater than count, the buffer is reduced to its first count elements.
+///          If container.size() is less than count, additional elements constructed from `args` are appended.
 ///          The caller remains responsible for tracking the new element count.
 /// @tparam Allocator std::allocator class or similar.
-/// @tparam T Element type being constructed.
-/// @tparam ForwardIt A forward iterator.
-/// @param alloc Allocator used to construct appended elements.
-/// @param dest  Pointer to the raw storage receiving the copies.
-/// @param first Forward iterator pointing to the first element to copy construct to dest.
-/// @param count Number of elements to copy starting with `first`
-template <typename Allocator, typename T, typename ForwardIt>
-void constructCopy(Allocator& alloc, T* dest, ForwardIt first, std::size_t count)
+/// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
+///         value_type type traits.
+/// @tparam SizeType The size_type type trait of the container
+/// @param alloc  Allocator used to construct appended elements or destroy surplus elements.
+/// @param container The contiguous container storing elements to resize
+/// @param count  Number of desired elements in the buffer.
+/// @param args   Arguments forwarded to Container::value_type's constructor if additional Container::value_type
+///               constructions are needed.
+template <typename Allocator, typename Container, typename... Args, typename SizeType = typename Container::size_type>
+void resize(Allocator& alloc, Container& container, SizeType count, Args&&... args)
 {
-    for (std::size_t i = 0; i < count; ++i, ++first)
+    if (container.size() < count)
     {
-        std::allocator_traits<Allocator>::construct(alloc, dest + i, *first);
+        for (SizeType i = container.size(); i < count; ++i)
+        {
+            std::allocator_traits<Allocator>::construct(alloc, container.data() + i, std::forward<Args>(args)...);
+        }
+    }
+    else
+    {
+        for (SizeType i = container.size(); i > count; --i)
+        {
+            std::allocator_traits<Allocator>::destroy(alloc, container.data() + (i - 1));
+        }
     }
 }
 
@@ -241,18 +314,20 @@ void constructCopy(Allocator& alloc, T* dest, ForwardIt first, std::size_t count
 /// @tparam Allocator std::allocator class or similar.
 /// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
 ///         value_type type traits.
+/// @tparam SizeType The size_type type trait of the container
+/// @tparam T The value_type type trait of the container
 /// @param alloc Allocator used to construct appended elements or destroy surplus elements.
 /// @param dest  The contiguous container to emplace into assign.
 /// @param count Number of copies of `value` the container holds afterwards.
 /// @param value Value to fill the container with.
-template <typename Allocator, typename Container>
-void assignCopy(Allocator& alloc, Container& dest, typename Container::size_type count,
-                const typename Container::value_type& value)
+template <typename Allocator, typename Container, typename SizeType = Container::size_type,
+          typename T = Container::value_type>
+void assignCopyFromValue(Allocator& alloc, Container& dest, SizeType count, const T& value)
 {
     if (dest.size() < count)
     {
         // Copy assign over the live elements
-        typename Container::size_type i = 0;
+        SizeType i = 0;
         for (; i < dest.size(); ++i)
         {
             dest[i] = value;
@@ -267,7 +342,7 @@ void assignCopy(Allocator& alloc, Container& dest, typename Container::size_type
     else
     {
         // Copy assign over the first count live elements
-        typename Container::size_type i = 0;
+        SizeType i = 0;
         for (; i < count; ++i)
         {
             dest[i] = value;
@@ -291,14 +366,15 @@ void assignCopy(Allocator& alloc, Container& dest, typename Container::size_type
 /// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
 ///         value_type type traits.
 /// @tparam ForwardIt A forward iterator.
+/// @tparam SizeType The size_type type trait of the container
 /// @param alloc Allocator used to construct appended elements or destroy surplus elements.
 /// @param dest  Container of the live destination elements.
 /// @param first Forward iterator pointing to the first element to copy assign to dest.
 /// @param count Number of elements to copy starting with `first`
-template <typename Allocator, typename Container, typename ForwardIt>
-void assignCopy(Allocator& alloc, Container& dest, ForwardIt first, typename Container::size_type count)
+template <typename Allocator, typename Container, typename ForwardIt, typename SizeType = Container::size_type>
+void assignCopyFromRange(Allocator& alloc, Container& dest, ForwardIt first, SizeType count)
 {
-    typename Container::size_type i = 0;
+    SizeType i = 0;
     ForwardIt src = first;
     if (dest.size() < count)
     { // if dest contains less elements than src
@@ -340,15 +416,17 @@ void assignCopy(Allocator& alloc, Container& dest, ForwardIt first, typename Con
 /// @tparam Allocator std::allocator class or similar.
 /// @tparam Container Contiguous container with public data(), size() and operator[] functions, as well as size_type and
 ///         value_type type traits.
+/// @tparam SizeType The size_type type trait of the container
+/// @tparam T The value_type type trait of the container
 /// @param destAlloc Allocator used to construct appended elements to `dest`.
 /// @param dest      Pointer to the raw storage receiving the moved elements.
 /// @param srcAlloc  Allocator used to destroy surplus elements from `src`.
 /// @param src       Container of the elements to move from.
-template <typename DestAllocator, typename SrcAllocator, typename Container>
-void constructMove(DestAllocator& destAlloc, typename Container::value_type* dest, SrcAllocator& srcAlloc,
-                   Container& src)
+template <typename DestAllocator, typename SrcAllocator, typename Container, typename SizeType = Container::size_type,
+          typename T = Container::value_type>
+void constructMove(DestAllocator& destAlloc, T* dest, SrcAllocator& srcAlloc, Container& src)
 {
-    for (std::size_t i = 0; i < src.size(); ++i)
+    for (SizeType i = 0; i < src.size(); ++i)
     {
         std::allocator_traits<DestAllocator>::construct(destAlloc, dest + i, std::move(src[i]));
         std::allocator_traits<SrcAllocator>::destroy(srcAlloc, src.data() + i); // Destroy src's moved-from elements
@@ -372,10 +450,12 @@ void constructMove(DestAllocator& destAlloc, typename Container::value_type* des
 template <typename DestAllocator, typename SrcAllocator, typename Container>
 void assignMove(DestAllocator& destAlloc, Container& dest, SrcAllocator& srcAlloc, Container& src)
 {
+    using SizeType = typename Container::size_type;
+
     if (dest.size() < src.size()) // if dest contains less elements than src
     {
         // Move assign all elements from src up to dest's live count
-        std::size_t i = 0;
+        SizeType i = 0;
         for (; i < dest.size(); ++i)
         {
             dest[i] = std::move(src[i]);
@@ -392,7 +472,7 @@ void assignMove(DestAllocator& destAlloc, Container& dest, SrcAllocator& srcAllo
     else
     {
         // Move assign all elements from src
-        std::size_t i = 0;
+        SizeType i = 0;
         for (; i < src.size(); ++i)
         {
             dest[i] = std::move(src[i]);
